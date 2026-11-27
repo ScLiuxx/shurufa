@@ -2,7 +2,10 @@ package com.scliuxx.shurufa
 
 import android.content.ComponentName
 import android.content.Intent
+import android.database.ContentObserver
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
@@ -13,9 +16,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -34,19 +36,27 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.lifecycleScope
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 class SettingsActivity : ComponentActivity() {
     private lateinit var settings: Preferences
-    private var keyboardStatus by mutableStateOf(KeyboardStatus(false, false))
+    private var keyboardStatus by mutableStateOf<KeyboardStatus?>(null)
+    private var statusQuery: Job? = null
+    private val keyboardStatusObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) { refreshStatus() }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         settings = Preferences(this)
         enableEdgeToEdge()
-        refreshStatus()
         setContent {
             SettingsScreen(
                 settings,
@@ -60,23 +70,32 @@ class SettingsActivity : ComponentActivity() {
         }
     }
 
-    override fun onResume() {
-        super.onResume()
+    override fun onStart() {
+        super.onStart()
+        for (setting in listOf(Settings.Secure.DEFAULT_INPUT_METHOD, Settings.Secure.ENABLED_INPUT_METHODS)) {
+            contentResolver.registerContentObserver(Settings.Secure.getUriFor(setting), false, keyboardStatusObserver)
+        }
         refreshStatus()
     }
 
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) refreshStatus()
+    override fun onStop() {
+        contentResolver.unregisterContentObserver(keyboardStatusObserver)
+        statusQuery?.cancel()
+        super.onStop()
     }
 
     private fun refreshStatus() {
-        val manager = getSystemService(InputMethodManager::class.java)
-        val component = ComponentName(this, OfflineIme::class.java)
-        val enabled = manager.enabledInputMethodList.any { it.component == component }
-        val current = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
-            ?.let(ComponentName::unflattenFromString)
-        keyboardStatus = KeyboardStatus(enabled, current == component)
+        statusQuery?.cancel()
+        statusQuery = lifecycleScope.launch {
+            keyboardStatus = withContext(Dispatchers.IO) {
+                val component = ComponentName(this@SettingsActivity, OfflineIme::class.java)
+                val selected = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+                    ?.let(ComponentName::unflattenFromString) == component
+                val enabled = selected || getSystemService(InputMethodManager::class.java)
+                    .enabledInputMethodList.any { it.component == component }
+                KeyboardStatus(enabled, selected)
+            }
+        }
     }
 }
 
@@ -107,7 +126,7 @@ private val dark = darkColorScheme(
 @Composable
 private fun SettingsScreen(
     settings: Preferences,
-    status: KeyboardStatus,
+    status: KeyboardStatus?,
     onEnable: () -> Unit,
     onPick: () -> Unit,
     onLearning: (Boolean) -> Unit,
@@ -149,8 +168,7 @@ private fun SettingsScreen(
             val layer = if (glass) Modifier.layerBackdrop(backdrop) else Modifier
             Box(Modifier.matchParentSize().then(layer).background(Brush.linearGradient(background)))
             Column(
-                Modifier.fillMaxSize().safeDrawingPadding()
-                    .imePadding().padding(horizontal = 16.dp),
+                Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp),
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 10.dp)
@@ -164,122 +182,131 @@ private fun SettingsScreen(
                     Text("离线", style = MaterialTheme.typography.labelLarge, color = settingsTheme.primary)
                 }
 
-                Column(
-                    Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+                LazyColumn(
+                    Modifier.fillMaxWidth().weight(1f),
+                    contentPadding = PaddingValues(bottom = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    val stateTitle = when {
-                        status.selected -> "当前键盘"
-                        status.enabled -> "键盘已启用"
-                        else -> "启用键盘"
-                    }
-                    Section(stateTitle) {
-                        if (!status.selected) {
-                            Text(if (status.enabled) "从系统列表选择静字输入法。"
-                                else "在 Android 输入法设置中打开静字输入法。",
-                                color = settingsTheme.onSurfaceVariant)
-                            GlassButton(
-                                if (status.enabled) "切换键盘" else "打开系统设置",
-                                backdrop, glass, if (status.enabled) onPick else onEnable,
-                            )
-                        } else {
-                            OutlinedTextField(
-                                value = trial, onValueChange = { trial = it }, singleLine = true,
-                                label = { Text("试打") }, placeholder = { Text("试试输入 nihao") },
-                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                                    platformImeOptions = androidx.compose.ui.text.input.PlatformImeOptions(
-                                        privateImeOptions = OfflineIme.TRIAL_PRIVATE_OPTION,
+                    item(key = "keyboard") {
+                        val stateTitle = when {
+                            status == null -> "键盘"
+                            status.selected -> "当前键盘"
+                            status.enabled -> "键盘已启用"
+                            else -> "启用键盘"
+                        }
+                        Section(stateTitle) {
+                            if (status == null) {
+                                Spacer(Modifier.height(56.dp))
+                            } else if (!status.selected) {
+                                Text(if (status.enabled) "从系统列表选择静字输入法。"
+                                    else "在 Android 输入法设置中打开静字输入法。",
+                                    color = settingsTheme.onSurfaceVariant)
+                                GlassButton(
+                                    if (status.enabled) "切换键盘" else "打开系统设置",
+                                    backdrop, glass, if (status.enabled) onPick else onEnable,
+                                )
+                            } else {
+                                OutlinedTextField(
+                                    value = trial, onValueChange = { trial = it }, singleLine = true,
+                                    label = { Text("试打") }, placeholder = { Text("试试输入 nihao") },
+                                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                        platformImeOptions = androidx.compose.ui.text.input.PlatformImeOptions(
+                                            privateImeOptions = OfflineIme.TRIAL_PRIVATE_OPTION,
+                                        ),
                                     ),
-                                ),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                         }
                     }
 
-                    Section("外观") {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ThemeChoice.entries.forEach { entry ->
-                                FilterChip(selected = choice == entry, onClick = {
-                                    choice = entry
-                                    appearanceSaved = false
-                                }, label = { Text(entry.title, maxLines = 1) })
+                    item(key = "appearance") {
+                        Section("外观") {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ThemeChoice.entries.forEach { entry ->
+                                    FilterChip(selected = choice == entry, onClick = {
+                                        choice = entry
+                                        appearanceSaved = false
+                                    }, label = { Text(entry.title, maxLines = 1) })
+                                }
                             }
-                        }
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text("编辑方案", color = settingsTheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.labelMedium)
                             Row(
-                                Modifier.weight(1f).glassSurface(
-                                    backdrop, glass, settingsTheme.secondaryContainer, 20, tintAlpha = 0.43f,
-                                ).padding(3.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                listOf(false, true).forEach { isDark ->
-                                    val selected = editingDark == isDark
-                                    val shape = RoundedCornerShape(17.dp)
-                                    Box(
-                                        Modifier.weight(1f).clip(shape)
-                                            .background(if (selected) settingsTheme.secondaryContainer else Color.Transparent)
-                                            .selectable(selected, role = Role.RadioButton) { editingDark = isDark }
-                                            .heightIn(min = 40.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(if (isDark) "深色" else "浅色",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = if (selected) settingsTheme.onSecondaryContainer else settingsTheme.onSurface)
+                                Text("编辑方案", color = settingsTheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelMedium)
+                                Row(
+                                    Modifier.weight(1f).glassSurface(
+                                        backdrop, glass, settingsTheme.secondaryContainer, 20, tintAlpha = 0.43f,
+                                    ).padding(3.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    listOf(false, true).forEach { isDark ->
+                                        val selected = editingDark == isDark
+                                        val shape = RoundedCornerShape(17.dp)
+                                        Box(
+                                            Modifier.weight(1f).clip(shape)
+                                                .background(if (selected) settingsTheme.secondaryContainer else Color.Transparent)
+                                                .selectable(selected, role = Role.RadioButton) { editingDark = isDark }
+                                                .heightIn(min = 40.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(if (isDark) "深色" else "浅色",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = if (selected) settingsTheme.onSecondaryContainer else settingsTheme.onSurface)
+                                        }
                                     }
                                 }
                             }
-                        }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("柔雾键盘", style = MaterialTheme.typography.bodyLarge)
-                                if (keyboardGlass) {
-                                    Text(if (systemBlur) "系统允许背景模糊" else "当前使用本地柔雾",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = settingsTheme.onSurfaceVariant)
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("柔雾键盘", style = MaterialTheme.typography.bodyLarge)
+                                    if (keyboardGlass) {
+                                        Text(if (systemBlur) "系统允许背景模糊" else "当前使用本地柔雾",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = settingsTheme.onSurfaceVariant)
+                                    }
                                 }
+                                GlassToggle("柔雾键盘", keyboardGlass, {
+                                    keyboardGlass = it
+                                    appearanceSaved = false
+                                }, backdrop, glass)
                             }
-                            GlassToggle("柔雾键盘", keyboardGlass, {
-                                keyboardGlass = it
+                            KeyboardPreview(editingDark, level, keyboardGlass)
+                            Text("键盘高度 ${(level * 100).roundToInt()}%",
+                                style = MaterialTheme.typography.labelLarge)
+                            GlassHeightSlider(level, {
+                                if (editingDark) darkHeight = it else lightHeight = it
                                 appearanceSaved = false
                             }, backdrop, glass)
-                        }
-                        KeyboardPreview(editingDark, level, keyboardGlass)
-                        Text("键盘高度 ${(level * 100).roundToInt()}%",
-                            style = MaterialTheme.typography.labelLarge)
-                        GlassHeightSlider(level, {
-                            if (editingDark) darkHeight = it else lightHeight = it
-                            appearanceSaved = false
-                        }, backdrop, glass)
-                        GlassButton(if (appearanceSaved) "已保存" else "保存外观", backdrop, glass) {
-                            settings.saveAppearance(choice, lightHeight, darkHeight, keyboardGlass)
-                            appearanceSaved = true
+                            GlassButton(if (appearanceSaved) "已保存" else "保存外观", backdrop, glass) {
+                                settings.saveAppearance(choice, lightHeight, darkHeight, keyboardGlass)
+                                appearanceSaved = true
+                            }
                         }
                     }
 
-                    Section("隐私") {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("常用词记忆", style = MaterialTheme.typography.bodyLarge)
-                                Text("词条只保存在这台手机", color = settingsTheme.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodySmall)
+                    item(key = "privacy") {
+                        Section("隐私") {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("常用词记忆", style = MaterialTheme.typography.bodyLarge)
+                                    Text("词条只保存在这台手机", color = settingsTheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodySmall)
+                                }
+                                GlassToggle("常用词记忆", learning, {
+                                    learning = it
+                                    onLearning(it)
+                                }, backdrop, glass)
                             }
-                            GlassToggle("常用词记忆", learning, {
-                                learning = it
-                                onLearning(it)
-                            }, backdrop, glass)
+                            OutlinedButton(onClick = { confirmation = true }, enabled = !clearing) {
+                                Text("清空已学习词条")
+                            }
+                            clearMessage?.let { Text(it, color = settingsTheme.onSurfaceVariant) }
                         }
-                        OutlinedButton(onClick = { confirmation = true }, enabled = !clearing) {
-                            Text("清空已学习词条")
-                        }
-                        clearMessage?.let { Text(it, color = settingsTheme.onSurfaceVariant) }
                     }
-                    Spacer(Modifier.height(8.dp))
                 }
             }
         }

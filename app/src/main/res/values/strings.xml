@@ -2,8 +2,9 @@
     <string name="app_name">静字输入法</string>
     <string name="pinyin_label">简体中文 · 全拼</string>
     <style name="Theme.Shurufa" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowBackground">#F3F7F4</item>
+        <item name="android:windowLightStatusBar">@bool/settings_light_status_bar</item>
+        <item name="android:windowBackground">@color/settings_window_background</item>
+        <item name="android:windowSplashScreenBackground">@color/settings_window_background</item>
         <item name="android:fontFamily">sans</item>
     </style>
     <style name="Theme.Shurufa.IME" parent="android:style/Theme.DeviceDefault.InputMethod">

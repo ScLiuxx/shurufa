@@ -9,6 +9,7 @@ internal data class EditorPolicy(
     val privateField: Boolean,
     val learningAllowed: Boolean,
     val clipboardAllowed: Boolean,
+    val clipboardHistoryAllowed: Boolean,
     val action: Int,
     val actionLabel: String?,
     val customAction: Boolean,
@@ -31,6 +32,8 @@ internal data class EditorPolicy(
                 InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS,
             )
             val chinese = type == InputType.TYPE_CLASS_TEXT && !password && !direct
+            val clipboard = type == InputType.TYPE_CLASS_TEXT && !password
+            val personalization = imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING == 0
             val noAction = imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0
             val custom = !noAction && !label.isNullOrBlank()
             val action = when {
@@ -39,10 +42,10 @@ internal data class EditorPolicy(
                 else -> imeOptions and EditorInfo.IME_MASK_ACTION
             }
             return EditorPolicy(
-                chinese, numeric, password,
-                chinese && imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING == 0,
-                type == InputType.TYPE_CLASS_TEXT && !password,
-                action, if (custom) label else null, custom,
+                chinese = chinese, numeric = numeric, privateField = password,
+                learningAllowed = chinese && personalization,
+                clipboardAllowed = clipboard, clipboardHistoryAllowed = clipboard && personalization,
+                action = action, actionLabel = if (custom) label else null, customAction = custom,
             )
         }
     }

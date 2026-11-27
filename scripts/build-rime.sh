@@ -21,18 +21,27 @@ jni="$root/app/build/rime-libs"
 mkdir -p "$downloads" "$src" "$prefix"
 
 fetch() {
-    local item=$1 url=$2 expected
+    local item=$1 url=$2 expected part staging
     expected=$(awk -v name="$item" '$2 == name { print $1 }' scripts/rime-sources.sha256)
     [[ -n "$expected" ]]
     if ! printf '%s  %s\n' "$expected" "$downloads/$item" | sha256sum --check --status; then
-        curl -fLsS --retry 2 "$url" -o "$downloads/$item.part"
-        printf '%s  %s\n' "$expected" "$downloads/$item.part" | sha256sum --check --status
-        mv "$downloads/$item.part" "$downloads/$item"
+        part=$(mktemp "$downloads/$item.XXXXXX")
+        if ! curl -fLsS --retry 2 "$url" -o "$part" ||
+            ! printf '%s  %s\n' "$expected" "$part" | sha256sum --check --status; then
+            rm -f -- "$part"
+            return 1
+        fi
+        mv -f -- "$part" "$downloads/$item"
     fi
     if [[ ! -f "$src/$item/.source-$expected" ]]; then
-        mkdir -p "$src/$item"
-        tar -xf "$downloads/$item" --strip-components=1 -C "$src/$item"
-        touch "$src/$item/.source-$expected"
+        staging=$(mktemp -d "$src/.source.XXXXXX")
+        if ! tar -xf "$downloads/$item" --strip-components=1 -C "$staging"; then
+            rm -rf -- "$staging"
+            return 1
+        fi
+        touch "$staging/.source-$expected"
+        rm -rf -- "$src/$item"
+        mv -- "$staging" "$src/$item"
     fi
 }
 

@@ -19,6 +19,7 @@ class PrivacyTest {
             assertFalse(policy.chinese)
             assertFalse(policy.learningAllowed)
             assertFalse(policy.clipboardAllowed)
+            assertFalse(policy.clipboardHistoryAllowed)
         }
         assertTrue(EditorPolicy.from(passwordFields.last(), 0).numeric)
     }
@@ -33,9 +34,12 @@ class PrivacyTest {
     @Test fun hostPrivacyFlagKeepsStaticPinyinAvailable() {
         val field = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         assertTrue(EditorPolicy.from(field, 0).learningAllowed)
+        assertTrue(EditorPolicy.from(field, 0).clipboardHistoryAllowed)
         val private = EditorPolicy.from(field, EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING)
         assertTrue(private.chinese)
         assertFalse(private.learningAllowed)
+        assertTrue(private.clipboardAllowed)
+        assertFalse(private.clipboardHistoryAllowed)
     }
 
     @Test fun learningAcceptsShortHanWordsOnly() {

@@ -98,10 +98,10 @@ internal class PinyinEngine private constructor(context: Context) {
                 database?.close()
                 database = null
                 val file = File(context.noBackupFilesDir, "learned.db")
-                val removed = SQLiteDatabase.deleteDatabase(file)
-                !file.exists() && (removed || listOf("-journal", "-wal", "-shm").none {
+                SQLiteDatabase.deleteDatabase(file)
+                listOf("", "-journal", "-wal", "-shm").none {
                     File(file.path + it).exists()
-                })
+                }
             }.getOrDefault(false)
             main.post { onResult(success) }
         }

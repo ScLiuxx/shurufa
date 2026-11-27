@@ -5,7 +5,12 @@ import android.content.ClipboardManager
 import android.content.Context
 import org.json.JSONArray
 
-internal data class ClipboardPanel(val current: String?, val history: List<String>, val message: String?)
+internal data class ClipboardPanel(
+    val current: String?,
+    val history: List<String>,
+    val message: String?,
+    val canRemember: Boolean,
+)
 
 internal sealed interface ClipboardAction {
     data object Toggle : ClipboardAction
@@ -22,17 +27,17 @@ internal class ClipboardHistory(private val context: Context) {
             List(minOf(data.length(), LIMIT)) { data.getString(it) }
         }.getOrDefault(emptyList())
 
-    fun open(): ClipboardPanel {
+    fun open(canRemember: Boolean): ClipboardPanel {
         val history = entries
         val clip = runCatching { context.getSystemService(ClipboardManager::class.java).primaryClip }.getOrNull()
         if (clip?.description?.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true) {
-            return ClipboardPanel(null, history, "当前剪贴板已标记为敏感")
+            return ClipboardPanel(null, history, "当前剪贴板已标记为敏感", canRemember)
         }
         val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text
         return when {
-            text.isNullOrEmpty() -> ClipboardPanel(null, history, "当前剪贴板没有文本")
-            text.length > MAX_LENGTH -> ClipboardPanel(null, history, "当前文本过长，请在应用里粘贴")
-            else -> ClipboardPanel(text.toString(), history, null)
+            text.isNullOrEmpty() -> ClipboardPanel(null, history, "当前剪贴板没有文本", canRemember)
+            text.length > MAX_LENGTH -> ClipboardPanel(null, history, "当前文本过长，请在应用里粘贴", canRemember)
+            else -> ClipboardPanel(text.toString(), history, null, canRemember)
         }
     }
 

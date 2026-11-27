@@ -1,0 +1,4 @@
+<resources>
+    <bool name="settings_light_status_bar">true</bool>
+    <color name="settings_window_background">#DDECE7</color>
+</resources>

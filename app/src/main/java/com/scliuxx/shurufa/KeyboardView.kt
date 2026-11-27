@@ -16,7 +16,6 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
-import android.view.WindowManager
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -91,28 +90,13 @@ internal class KeyboardView(
     }
 
     override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
-        post { updateBottomPadding() }
+        if (!preview) {
+            val systemBars = WindowInsets.Type.navigationBars() or WindowInsets.Type.mandatorySystemGestures()
+            // Window-relative insets stay stable when Android translates the IME surface.
+            val bottom = dp(6) + (rootWindowInsets ?: insets).getInsetsIgnoringVisibility(systemBars).bottom
+            if (paddingBottom != bottom) setPadding(paddingLeft, paddingTop, paddingRight, bottom)
+        }
         return super.onApplyWindowInsets(insets)
-    }
-
-    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-        super.onLayout(changed, l, t, r, b)
-        if (changed) updateBottomPadding()
-    }
-
-    private fun updateBottomPadding() {
-        if (preview || !isAttachedToWindow || height == 0) return
-        val insets = rootWindowInsets ?: return
-        val systemBottom = maxOf(
-            insets.getInsets(WindowInsets.Type.navigationBars()).bottom,
-            insets.getInsets(WindowInsets.Type.mandatorySystemGestures()).bottom,
-        )
-        val displayBottom = context.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds.bottom
-        val position = IntArray(2)
-        getLocationOnScreen(position)
-        val clearance = (displayBottom - position[1] - height).coerceAtLeast(0)
-        val bottom = dp(6) + (systemBottom - clearance).coerceAtLeast(0)
-        if (paddingBottom != bottom) setPadding(paddingLeft, paddingTop, paddingRight, bottom)
     }
 
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean =
@@ -127,6 +111,8 @@ internal class KeyboardView(
         previous = state
         val palette = KeyboardPalette.forMode(state.dark)
         val materialChanged = old?.dark != state.dark || old.material != state.material
+        val keyStyleChanged = old?.dark != state.dark ||
+            (old.material == KeyboardMaterial.SOLID) != (state.material == KeyboardMaterial.SOLID)
         if (materialChanged) {
             background = if (state.material == KeyboardMaterial.SOLID) {
                 GradientDrawable().apply {
@@ -136,6 +122,8 @@ internal class KeyboardView(
             } else {
                 KeyboardTrayDrawable(state.dark, state.material, resources.displayMetrics.density)
             }
+        }
+        if (old?.dark != state.dark) {
             settingsButton.background = pressBackground(palette.utility, dp(15), edge = palette.edge)
             pickerButton.background = pressBackground(palette.hover, dp(15))
             pickerButton.invalidate()
@@ -145,22 +133,23 @@ internal class KeyboardView(
         val clipboardWasOpen = old?.clipboard != null
         footer.visibility = if (state.allowsChinese || state.clipboardAllowed) View.VISIBLE else View.GONE
         clipboardButton.visibility = if (state.clipboardAllowed) View.VISIBLE else View.INVISIBLE
-        if (materialChanged || clipboardWasOpen != clipboardOpen) {
+        if (old?.dark != state.dark || clipboardWasOpen != clipboardOpen) {
             clipboardButton.contentDescription = if (clipboardOpen) "返回键盘" else "剪贴板历史"
             clipboardButton.background = pressBackground(if (clipboardOpen) palette.selected else palette.hover, dp(15))
         }
         if (state.clipboard != null) {
             candidatesBar.visibility = View.GONE
-            if (geometryChanged || materialChanged || old.clipboard != state.clipboard) {
+            if (geometryChanged || keyStyleChanged || old.clipboard != state.clipboard) {
                 drawClipboard(state.clipboard, palette, rowSize * 4 + if (state.allowsChinese) dp(41) else 0)
             }
             return
         }
         updateCandidates(state, palette, old.takeUnless { clipboardWasOpen })
-        val keysChanged = geometryChanged || materialChanged || old.mode != state.mode || old.shift != state.shift ||
-            old.height != state.height || old.action != state.action || old.dark != state.dark ||
+        val keysChanged = geometryChanged || keyStyleChanged || old.mode != state.mode || old.shift != state.shift ||
+            old.height != state.height || old.action != state.action ||
             old.expanded != state.expanded || clipboardWasOpen || old.allowsChinese != state.allowsChinese ||
-            old.chineseSymbols != state.chineseSymbols || old.moreSymbols != state.moreSymbols
+            old.privateField != state.privateField || old.chineseSymbols != state.chineseSymbols ||
+            old.moreSymbols != state.moreSymbols
         if (state.expanded) {
             if (keysChanged || old?.candidates != state.candidates) drawExpanded(state, palette)
             body.alpha = if (state.candidatesPending) 0.48f else 1f
@@ -201,15 +190,15 @@ internal class KeyboardView(
         while (candidatesBar.childCount > 4) candidatesBar.removeViewAt(4)
         if (!composingChinese) return
         when {
-            state.engineError -> {
-                val retryButton = candidate("中文词库加载失败 · 重试", palette, true, retry)
-                candidatesLine.addView(retryButton, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
-            }
             state.engineStarting -> {
                 val indicator = label("正在准备离线词库…", 14f)
                 indicator.setTextColor(palette.secondary)
                 indicator.setPadding(dp(10), 0, dp(10), 0)
                 candidatesLine.addView(indicator, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+            }
+            state.engineError -> {
+                val retryButton = candidate("中文词库加载失败 · 重试", palette, true, retry)
+                candidatesLine.addView(retryButton, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
             }
             else -> state.candidates.take(12).forEachIndexed { i, word ->
                 candidatesLine.addView(candidate(word, palette, i == 0) { candidatePicked(word) },
@@ -273,7 +262,7 @@ internal class KeyboardView(
         if (panel.current != null) {
             val current = row()
             current.addView(clipboardEntry(panel.current, palette), LayoutParams(0, dp(48), 1f))
-            if (panel.current !in panel.history) {
+            if (panel.canRemember && panel.current !in panel.history) {
                 current.addView(key("保存", palette, utility = true) { clipboardAction(ClipboardAction.SaveCurrent) },
                     LayoutParams(dp(56), dp(48)).apply { marginStart = dp(6) })
             }
@@ -283,7 +272,8 @@ internal class KeyboardView(
         }
         list.addView(clipboardLabel("本机历史", palette), LayoutParams(LayoutParams.MATCH_PARENT, dp(26)))
         if (panel.history.isEmpty()) {
-            list.addView(clipboardLabel("粘贴或保存文本后会出现在这里", palette),
+            val message = if (panel.canRemember) "粘贴或保存文本后会出现在这里" else "本机暂无历史"
+            list.addView(clipboardLabel(message, palette),
                 LayoutParams(LayoutParams.MATCH_PARENT, dp(29)))
         } else {
             for (item in panel.history) {
@@ -451,7 +441,7 @@ internal class KeyboardView(
 
     private fun candidate(word: String, palette: KeyboardPalette, first: Boolean, click: () -> Unit): TextView =
         label(word, if (first) 19f else 18f).apply {
-            setTextColor(if (first) palette.accentText else palette.text)
+            setTextColor(palette.text)
             if (first) typeface = Typeface.DEFAULT_BOLD
             maxWidth = dp(275)
             setPadding(dp(9), 0, dp(9), 0)
@@ -510,7 +500,8 @@ internal class KeyboardView(
 
             override fun onDraw(canvas: Canvas) {
                 super.onDraw(canvas)
-                canvas.drawText(hint, width / 2f, (dp(4) + dp(11)).toFloat(), hintPaint)
+                // A centered single-line TextView scrolls its text layout into view.
+                canvas.drawText(hint, scrollX + width / 2f, (scrollY + dp(4) + dp(11)).toFloat(), hintPaint)
             }
         }).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
@@ -586,8 +577,8 @@ internal class KeyboardView(
         val highlight = StateListDrawable().apply {
             setExitFadeDuration(75)
             addState(intArrayOf(android.R.attr.state_pressed),
-                shape(if (dark) 0x55EEE0FF else 0x34784AAD,
-                    if (dark) 0x9AF5EBFF.toInt() else 0x60784AAD))
+                shape(if (dark) 0x26FFFFFF else 0x29000000,
+                    if (dark) 0x9AFFFFFF.toInt() else 0x60000000))
             addState(intArrayOf(), shape(0))
         }
         return LayerDrawable(arrayOf(shape(color, edge), highlight))
@@ -620,7 +611,6 @@ internal data class KeyboardPalette(
     val utility: Int,
     val text: Int,
     val secondary: Int,
-    val accentText: Int,
     val selected: Int,
     val primary: Int,
     val primaryText: Int,
@@ -631,16 +621,16 @@ internal data class KeyboardPalette(
 ) {
     companion object {
         private val darkColors = KeyboardPalette(
-            panel = 0xFF1B1D28.toInt(), keycap = 0xFF3B3D4B.toInt(), utility = 0xFF343643.toInt(),
-            text = 0xFFFAF8FD.toInt(), secondary = 0xFFDAD7E5.toInt(), accentText = 0xFFF1E5FF.toInt(),
-            selected = 0xC5685083.toInt(), primary = 0xFFCFB5F6.toInt(), primaryText = 0xFF25163B.toInt(),
-            hover = 0x228A86AE, glassKeycap = 0x2BEDEDED, glassUtility = 0x35DBD7EA, edge = 0x33EEE9FA,
+            panel = 0xFF1C1C1C.toInt(), keycap = 0xFF3C3C3C.toInt(), utility = 0xFF343434.toInt(),
+            text = 0xFFFAFAFA.toInt(), secondary = 0xFFF0F0F0.toInt(),
+            selected = 0x36FFFFFF, primary = 0x8FFFFFFF.toInt(), primaryText = 0xFF111111.toInt(),
+            hover = 0x226F6F6F, glassKeycap = 0x2BEDEDED, glassUtility = 0x30DBDBDB, edge = 0x33FFFFFF,
         )
         private val lightColors = KeyboardPalette(
-            panel = 0xFFDBDCE7.toInt(), keycap = 0xFFF9F8FC.toInt(), utility = 0xFFE2E1EA.toInt(),
-            text = 0xFF21202B.toInt(), secondary = 0xFF4B475A.toInt(), accentText = 0xFF4C316F.toInt(),
-            selected = 0xD7EDE0FF.toInt(), primary = 0xFF67458B.toInt(), primaryText = 0xFFFCF8FF.toInt(),
-            hover = 0x267D7593, glassKeycap = 0xABFFFFFF.toInt(), glassUtility = 0xB3EFEDF7.toInt(),
+            panel = 0xFFDBDBDB.toInt(), keycap = 0xFFF9F9F9.toInt(), utility = 0xFFE2E2E2.toInt(),
+            text = 0xFF212121.toInt(), secondary = 0xFF363636.toInt(),
+            selected = 0x26717171, primary = 0xAB171717.toInt(), primaryText = 0xFFFCFCFC.toInt(),
+            hover = 0x24686868, glassKeycap = 0xABFFFFFF.toInt(), glassUtility = 0xB3EFEFEF.toInt(),
             edge = 0x9DFFFFFF.toInt(),
         )
 

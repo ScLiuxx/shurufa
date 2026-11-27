@@ -6,8 +6,9 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
-import android.text.TextUtils
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
@@ -52,6 +53,10 @@ class OfflineIme : InputMethodService() {
     private var blurAvailable = false
     private var blurRadius = 0
     private var inputViewActive = false
+    private val main = Handler(Looper.getMainLooper())
+    private val idleWarmUp = Runnable {
+        if (inputViewActive && mode == KeyboardMode.PINYIN && pinyin.isEmpty() && !engineError) warmUp()
+    }
     private val blurListener = Consumer<Boolean> { enabled ->
         blurAvailable = enabled
         render()
@@ -72,7 +77,7 @@ class OfflineIme : InputMethodService() {
     private var compositionRevision = 0
     private var resultsRevision = -1
     private var pendingFirst = false
-    private var deferredKeys = ArrayDeque<String>()
+    private var deferredInput = ArrayDeque<() -> Unit>()
     private var selectionStart = -1
     private var selectionEnd = -1
     private val ownSelectionChanges = ArrayDeque<Int>()
@@ -108,7 +113,10 @@ class OfflineIme : InputMethodService() {
                 startActivity(Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             },
             clipboardAction = ::handleClipboard,
-        ).also { keyboard = it; render() }
+        ).also {
+            keyboard = it
+            if (inputViewActive) render()
+        }
 
     override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
         super.onStartInput(info, restarting)
@@ -133,8 +141,6 @@ class OfflineIme : InputMethodService() {
         returnToPinyinAfterShift = false
         moreSymbols = false
         shiftTime = 0
-        render()
-        if (mode == KeyboardMode.PINYIN && !engineError) warmUp()
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
@@ -142,24 +148,30 @@ class OfflineIme : InputMethodService() {
         inputViewActive = true
         active = true
         render()
+        main.removeCallbacks(idleWarmUp)
+        // A keypress can request candidates immediately. Only idle prewarming waits for the transition.
+        if (mode == KeyboardMode.PINYIN && !engineReady && !engineStarting && !engineError) {
+            main.postDelayed(idleWarmUp, 250)
+        }
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
-        inputViewActive = false
-        active = false
-        clipboard = null
-        clearComposition()
-        render()
+        stopInputView()
         super.onFinishInputView(finishingInput)
     }
 
     override fun onFinishInput() {
+        if (active || inputViewActive) stopInputView()
+        super.onFinishInput()
+    }
+
+    private fun stopInputView() {
         inputViewActive = false
         active = false
+        main.removeCallbacks(idleWarmUp)
         clipboard = null
         clearComposition()
-        render()
-        super.onFinishInput()
+        // Keep the last frame and its blur intact while Android animates the window out.
     }
 
     override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int,
@@ -192,6 +204,7 @@ class OfflineIme : InputMethodService() {
     override fun onDestroy() {
         active = false
         inputViewActive = false
+        main.removeCallbacks(idleWarmUp)
         windowManager.removeCrossWindowBlurEnabledListener(blurListener)
         applyWindowBlur(KeyboardMaterial.SOLID)
         settings.store.unregisterOnSharedPreferenceChangeListener(settingsListener)
@@ -199,11 +212,15 @@ class OfflineIme : InputMethodService() {
     }
 
     private fun render() {
+        if (!inputViewActive) return
+        val view = keyboard ?: return
         val dark = settings.theme.isDark(resources.configuration)
         val material = KeyboardMaterial.choose(settings.glassKeyboard, policy.privateField, blurAvailable)
         applyWindowBlur(material)
-        keyboard?.update(KeyboardState(mode, shift, policy.privateField, policy.chinese, pinyin, candidateLabels,
-            expanded, engineError, engineStarting, actionLabel(), fromSymbols == KeyboardMode.PINYIN,
+        val showEngineStarting = (pinyin.isNotEmpty() || engineError) &&
+            (engineStarting || !engineReady && !engineError)
+        view.update(KeyboardState(mode, shift, policy.privateField, policy.chinese, pinyin, candidateLabels,
+            expanded, engineError, showEngineStarting, actionLabel(), fromSymbols == KeyboardMode.PINYIN,
             moreSymbols, dark, settings.height(dark), material,
             candidatesPending = pinyin.isNotEmpty() && resultsRevision != compositionRevision,
             clipboardAllowed = policy.clipboardAllowed,
@@ -211,7 +228,7 @@ class OfflineIme : InputMethodService() {
     }
 
     private fun applyWindowBlur(material: KeyboardMaterial) {
-        val wanted = if (inputViewActive && material == KeyboardMaterial.WINDOW_BLUR) {
+        val wanted = if (material == KeyboardMaterial.WINDOW_BLUR) {
             (resources.displayMetrics.density * 20f).roundToInt().coerceIn(44, 84)
         } else {
             0
@@ -233,8 +250,8 @@ class OfflineIme : InputMethodService() {
 
     private fun press(key: String) {
         if (!active) return
-        if (pendingFirst && key != "lang" && key != "symbols") {
-            if (deferredKeys.size < 64) deferredKeys.addLast(key)
+        if (pendingFirst) {
+            deferInput { press(key) }
             return
         }
         when (key) {
@@ -277,8 +294,7 @@ class OfflineIme : InputMethodService() {
                 } else {
                     val output = if (mode == KeyboardMode.LATIN && shift != Shift.LOWER) key.uppercase() else key
                     if (pinyin.isNotEmpty()) {
-                        commitFirst()
-                        press(key)
+                        if (commitFirst()) press(key)
                     } else {
                         commit(output)
                         if (shift == Shift.UPPER) resetShift()
@@ -349,48 +365,51 @@ class OfflineIme : InputMethodService() {
             resultsRevision = revision
             candidates = result.orEmpty()
             candidateLabels = candidates.map { it.text }
+            if (candidates.isEmpty()) expanded = false
             engineError = result == null
             engineReady = result != null
             engineStarting = false
             if (pendingFirst) {
-                val queued = deferredKeys
-                deferredKeys = ArrayDeque()
+                val queued = deferredInput
+                deferredInput = ArrayDeque()
                 pendingFirst = false
-                commitFirst()
-                while (queued.isNotEmpty()) press(queued.removeFirst())
+                if (commitFirst()) while (queued.isNotEmpty()) queued.removeFirst().invoke()
             }
             render()
         }
     }
 
-    private fun commitFirst() {
+    private fun commitFirst(): Boolean {
         if (resultsRevision != compositionRevision) {
             pendingFirst = true
-        } else if (candidates.isNotEmpty()) {
-            select(candidates.first().text)
-        } else {
-            val raw = pinyin
-            clearComposition()
-            if (!TextUtils.isEmpty(raw)) commit(raw)
+            return true
         }
+        val first = candidates.firstOrNull()
+        if (first != null) return commitCandidate(first)
+        if (pinyin.isNotEmpty() && !commit(pinyin)) return false
+        clearComposition()
+        return true
     }
 
     private fun select(word: String) {
         if (!active || resultsRevision != compositionRevision) return
         val candidate = candidates.firstOrNull { it.text == word } ?: return
+        if (commitCandidate(candidate)) render()
+    }
+
+    private fun commitCandidate(candidate: PinyinCandidate): Boolean {
         val raw = pinyin
         val remaining = raw.drop(candidate.span).trimStart('\'')
+        if (!commit(candidate.text)) return false
         clearComposition()
-        if (commit(word)) {
-            if (policy.learningAllowed && settings.learning) {
-                engine.recordSelection(candidate.reading(raw), word)
-            }
-            if (remaining.isNotEmpty()) {
-                pinyin = remaining
-                requestCandidates()
-            }
+        if (policy.learningAllowed && settings.learning) {
+            engine.recordSelection(candidate.reading(raw), candidate.text)
         }
-        render()
+        if (remaining.isNotEmpty()) {
+            pinyin = remaining
+            requestCandidates()
+        }
+        return true
     }
 
     private fun commit(text: String): Boolean {
@@ -415,11 +434,15 @@ class OfflineIme : InputMethodService() {
         resultsRevision = -1
         expanded = false
         pendingFirst = false
-        deferredKeys.clear()
+        deferredInput.clear()
+    }
+
+    private fun deferInput(action: () -> Unit) {
+        if (deferredInput.size < 64) deferredInput.addLast(action)
     }
 
     private fun toggleCandidates() {
-        if (candidates.isNotEmpty() && resultsRevision == compositionRevision) expanded = !expanded
+        expanded = !expanded && candidates.isNotEmpty() && resultsRevision == compositionRevision
         render()
     }
 
@@ -427,8 +450,11 @@ class OfflineIme : InputMethodService() {
         if (!active || !inputViewActive || !policy.clipboardAllowed) return
         val panel = clipboard
         when (action) {
-            ClipboardAction.Toggle -> clipboard = if (panel == null) clipboardHistory.open() else null
+            ClipboardAction.Toggle -> clipboard = if (panel == null) {
+                clipboardHistory.open(policy.clipboardHistoryAllowed)
+            } else null
             ClipboardAction.SaveCurrent -> {
+                if (!policy.clipboardHistoryAllowed) return
                 val text = panel?.current ?: return
                 clipboard = panel.copy(history = clipboardHistory.remember(text))
             }
@@ -439,9 +465,16 @@ class OfflineIme : InputMethodService() {
             }
             is ClipboardAction.Paste -> {
                 if (panel == null || action.text != panel.current && action.text !in panel.history) return
+                if (pendingFirst) {
+                    deferInput { handleClipboard(action) }
+                    return
+                }
+                if (pinyin.isNotEmpty()) {
+                    if (commitFirst()) handleClipboard(action)
+                    return
+                }
                 if (!commit(action.text)) return
-                clearComposition()
-                clipboardHistory.remember(action.text)
+                if (policy.clipboardHistoryAllowed) clipboardHistory.remember(action.text)
                 clipboard = null
             }
         }

@@ -74,20 +74,21 @@ internal class KeyboardTrayDrawable(
         val height = tray.height()
         val left = tray.left
         val blurred = material == KeyboardMaterial.WINDOW_BLUR
+        // The translucent neutral layer leaves the hue to the backdrop composited by Android.
         val tone = when {
-            dark && blurred -> intArrayOf(0xC51F2030.toInt(), 0xDA141622.toInt())
-            dark -> intArrayOf(0xFF292B3B.toInt(), 0xFF171923.toInt())
-            blurred -> intArrayOf(0xADF0EFF7.toInt(), 0xCBDADCE8.toInt())
-            else -> intArrayOf(0xFFE9E8F1.toInt(), 0xFFCFD1DF.toInt())
+            dark && blurred -> intArrayOf(0xB90E0E0E.toInt(), 0xC0141414.toInt())
+            dark -> intArrayOf(0xFF292929.toInt(), 0xFF171717.toInt())
+            blurred -> intArrayOf(0x9EF7F7F7.toInt(), 0xACECECEC.toInt())
+            else -> intArrayOf(0xFFE9E9E9.toInt(), 0xFFCECECE.toInt())
         }
         fill.shader = LinearGradient(left, top, left + width * 0.18f, bottom, tone, null, Shader.TileMode.CLAMP)
-        val reflection = if (dark) 0x18BBA4F3 else 0x6AFFFFFF
+        val reflection = if (dark) 0x14FFFFFF else 0x54FFFFFF
         sheen.shader = RadialGradient(
             left + width * 0.21f, top - height * 0.60f, height * 1.18f,
             reflection, reflection and 0xFFFFFF, Shader.TileMode.CLAMP,
         )
-        val rimColors = if (dark) intArrayOf(0x88E8DEFF.toInt(), 0x2BC8CDF5, 0x12989FCD, 0x417D85BF)
-        else intArrayOf(0xFFFFFFFF.toInt(), 0x9DFFFFFF.toInt(), 0x65FFFFFF, 0xA4F5F4FF.toInt())
+        val rimColors = if (dark) intArrayOf(0x88FFFFFF.toInt(), 0x2BFFFFFF, 0x12FFFFFF, 0x41FFFFFF)
+        else intArrayOf(0xFFFFFFFF.toInt(), 0x9DFFFFFF.toInt(), 0x65FFFFFF, 0xA4FFFFFF.toInt())
         rim.shader = LinearGradient(left, top, left + width * 0.40f, bottom, rimColors,
             floatArrayOf(0f, 0.19f, 0.74f, 1f), Shader.TileMode.CLAMP)
     }
