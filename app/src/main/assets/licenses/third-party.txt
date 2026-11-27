@@ -1,0 +1,38 @@
+静字输入法包含以下第三方组件。各原生组件的许可文本在本目录，源码和词库可以按构建脚本中固定的版本获取。
+
+librime 1.16.1 · BSD-3-Clause
+https://github.com/rime/librime/tree/1.16.1
+
+朙月拼音 · LGPL-3.0
+https://github.com/rime/rime-luna-pinyin/tree/84685a7e7793e43278ca29368977b79d74d37a03
+
+Rime Essay · LGPL-3.0
+https://github.com/rime/rime-essay/tree/d95eeae056df429ecf993038c325a216f0b28c5b
+
+Rime Prelude · LGPL-3.0
+https://github.com/rime/rime-prelude/tree/082425ea0684bca36474415d4a0e8db9b016487e
+
+OpenCC 1.1.9 · Apache-2.0
+https://github.com/BYVoid/OpenCC/tree/ver.1.1.9
+
+Boost 1.88.0 · Boost Software License 1.0
+https://github.com/boostorg/boost/tree/boost-1.88.0
+
+LevelDB 1.23 · BSD-3-Clause
+https://github.com/google/leveldb/tree/1.23
+
+yaml-cpp 0.8.0 · MIT
+https://github.com/jbeder/yaml-cpp/tree/0.8.0
+
+marisa-trie 0.3.1 · BSD-2-Clause 或 LGPL-2.1-or-later
+https://github.com/s-yata/marisa-trie/tree/v0.3.1
+
+Backdrop 1.0.0 · Apache-2.0
+设置页按钮、滑块与开关基于 Backdrop Catalog 示例改编。
+https://github.com/Kyant0/AndroidLiquidGlass/tree/1.0.0/catalog/src/main/java/com/kyant/backdrop/catalog/components
+
+AndroidX 与 Jetpack Compose · Apache-2.0
+https://github.com/androidx/androidx
+
+Kotlin 标准库 · Apache-2.0
+https://github.com/JetBrains/kotlin

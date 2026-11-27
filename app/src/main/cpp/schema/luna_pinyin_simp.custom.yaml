@@ -1,0 +1,7 @@
+patch:
+  "schema/dependencies": []
+  "engine/translators": [script_translator]
+  "engine/filters": [simplifier@zh_hans, uniquifier]
+  "translator/enable_user_dict": false
+  "translator/enable_encoder": false
+  "translator/enable_sentence": true
