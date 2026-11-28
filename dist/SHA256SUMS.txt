@@ -1,0 +1,1 @@
+8fcf06598e2922c10e5b21ef8fe6e27ed5cc248deac8d9448d87b3bd966e9aa5  shurufa-0.2.0-arm64.apk
