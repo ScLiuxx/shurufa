@@ -17,7 +17,7 @@ if [[ ! -f "$assets/luna_pinyin.dict.yaml" ]]; then
 fi
 
 options=(-G Ninja "-DCMAKE_MAKE_PROGRAM=$ninja" -DCMAKE_BUILD_TYPE=Release
-    -DBUILD_SHARED_LIBS=OFF "-DCMAKE_INSTALL_PREFIX=$prefix")
+    -DBUILD_SHARED_LIBS=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "-DCMAKE_INSTALL_PREFIX=$prefix")
 install_dependency() {
     local source=$1 build=$2
     shift 2

@@ -56,7 +56,8 @@ fetch essay.tar.gz https://codeload.github.com/rime/rime-essay/tar.gz/d95eeae056
 
 fetch prelude.tar.gz https://codeload.github.com/rime/rime-prelude/tar.gz/082425ea0684bca36474415d4a0e8db9b016487e
 
-common=(-G Ninja "-DCMAKE_MAKE_PROGRAM=$ninja" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_SHARED_LIBS=OFF)
+common=(-G Ninja "-DCMAKE_MAKE_PROGRAM=$ninja" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+    -DBUILD_SHARED_LIBS=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5)
 android=(-DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a
     -DANDROID_PLATFORM=android-33 -DANDROID_STL=c++_static "-DCMAKE_INSTALL_PREFIX=$prefix")
 build_install() {
