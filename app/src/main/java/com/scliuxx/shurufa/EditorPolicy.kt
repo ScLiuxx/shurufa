@@ -13,6 +13,10 @@ internal data class EditorPolicy(
     val action: Int,
     val actionLabel: String?,
     val customAction: Boolean,
+    val rawInput: Boolean,
+    val decimal: Boolean,
+    val signed: Boolean,
+    val phone: Boolean,
 ) {
     companion object {
         fun from(inputType: Int, imeOptions: Int, actionId: Int = 0, label: String? = null): EditorPolicy {
@@ -46,6 +50,10 @@ internal data class EditorPolicy(
                 learningAllowed = chinese && personalization,
                 clipboardAllowed = clipboard, clipboardHistoryAllowed = clipboard && personalization,
                 action = action, actionLabel = if (custom) label else null, customAction = custom,
+                rawInput = inputType == InputType.TYPE_NULL,
+                decimal = type == InputType.TYPE_CLASS_NUMBER && inputType and InputType.TYPE_NUMBER_FLAG_DECIMAL != 0,
+                signed = type == InputType.TYPE_CLASS_NUMBER && inputType and InputType.TYPE_NUMBER_FLAG_SIGNED != 0,
+                phone = type == InputType.TYPE_CLASS_PHONE,
             )
         }
     }

@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.KeyCharacterMap
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
@@ -37,8 +38,11 @@ internal data class KeyboardState(
     val height: Float,
     val material: KeyboardMaterial,
     val candidatesPending: Boolean = false,
-    val clipboardAllowed: Boolean = allowsChinese,
+    val clipboardAllowed: Boolean,
     val clipboard: ClipboardPanel? = null,
+    val decimal: Boolean = false,
+    val signed: Boolean = false,
+    val phone: Boolean = false,
 )
 
 class OfflineIme : InputMethodService() {
@@ -48,7 +52,8 @@ class OfflineIme : InputMethodService() {
     private lateinit var settings: Preferences
     private lateinit var engine: PinyinEngine
     private lateinit var windowManager: WindowManager
-    private val clipboardHistory by lazy { ClipboardHistory(this) }
+    private val clipboardHistory by lazy { ClipboardHistory(applicationContext) }
+    private var previousEditor: EditorInfo? = null
     private var clipboard: ClipboardPanel? = null
     private var blurAvailable = false
     private var blurRadius = 0
@@ -86,13 +91,13 @@ class OfflineIme : InputMethodService() {
     private var engineError = false
     private var active = false
     private var settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if ((key == "learning" || key == "learning_revision") && pinyin.isNotEmpty() && active) requestCandidates() else render()
+        if ((key == Preferences.LEARNING || key == Preferences.LEARNING_REVISION) && pinyin.isNotEmpty() && active) requestCandidates() else render()
     }
 
     override fun onCreate() {
         setTheme(R.style.Theme_Shurufa_IME)
         super.onCreate()
-        settings = Preferences(this)
+        settings = Preferences(applicationContext)
         engine = PinyinEngine.get(this)
         windowManager = getSystemService(WindowManager::class.java)
         val density = resources.displayMetrics.density
@@ -120,18 +125,32 @@ class OfflineIme : InputMethodService() {
 
     override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
         super.onStartInput(info, restarting)
+        val prior = previousEditor
+        val keepComposition = restarting && prior != null && info != null &&
+            prior.packageName == info.packageName && prior.fieldId == info.fieldId &&
+            prior.inputType == info.inputType && prior.imeOptions == info.imeOptions &&
+            prior.privateImeOptions == info.privateImeOptions &&
+            info.initialSelStart == selectionStart && info.initialSelEnd == selectionEnd
+        previousEditor = info?.let { EditorInfo().apply {
+            packageName = it.packageName
+            fieldId = it.fieldId
+            inputType = it.inputType
+            imeOptions = it.imeOptions
+            privateImeOptions = it.privateImeOptions
+        } }
         active = true
         selectionStart = info?.initialSelStart ?: -1
         selectionEnd = info?.initialSelEnd ?: -1
         ownSelectionChanges.clear()
         clipboard = null
-        clearComposition()
+        if (!keepComposition) clearComposition()
         policy = EditorPolicy.from(
             info?.inputType ?: 0,
             (info?.imeOptions ?: 0) or if (info?.packageName == packageName &&
                 info.privateImeOptions == TRIAL_PRIVATE_OPTION) EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING else 0,
             info?.actionId ?: 0, info?.actionLabel?.toString(),
         )
+        if (keepComposition) return
         mode = when {
             policy.numeric -> KeyboardMode.NUMERIC
             policy.chinese -> preferredMode
@@ -166,6 +185,7 @@ class OfflineIme : InputMethodService() {
     }
 
     private fun stopInputView() {
+        keyboard?.finishGesture()
         inputViewActive = false
         active = false
         main.removeCallbacks(idleWarmUp)
@@ -220,11 +240,11 @@ class OfflineIme : InputMethodService() {
         val showEngineStarting = (pinyin.isNotEmpty() || engineError) &&
             (engineStarting || !engineReady && !engineError)
         view.update(KeyboardState(mode, shift, policy.privateField, policy.chinese, pinyin, candidateLabels,
-            expanded, engineError, showEngineStarting, actionLabel(), fromSymbols == KeyboardMode.PINYIN,
+            expanded, engineError, showEngineStarting, if (pinyin.isNotEmpty()) "确定" else actionLabel(), fromSymbols == KeyboardMode.PINYIN,
             moreSymbols, dark, settings.height(dark), material,
             candidatesPending = pinyin.isNotEmpty() && resultsRevision != compositionRevision,
             clipboardAllowed = policy.clipboardAllowed,
-            clipboard = clipboard))
+            clipboard = clipboard, decimal = policy.decimal, signed = policy.signed, phone = policy.phone))
     }
 
     private fun applyWindowBlur(material: KeyboardMaterial) {
@@ -252,6 +272,9 @@ class OfflineIme : InputMethodService() {
         if (!active) return
         if (pendingFirst) {
             deferInput { press(key) }
+            if (pendingFirst && resultsRevision == compositionRevision) {
+                receiveCandidates(compositionRevision, if (engineError) null else candidates)
+            }
             return
         }
         when (key) {
@@ -287,7 +310,9 @@ class OfflineIme : InputMethodService() {
             }
             else -> {
                 if (mode == KeyboardMode.PINYIN && key.length == 1 && key[0] in 'a'..'z') {
-                    if (pinyin.length < 64) {
+                    if (engineError) {
+                        if (pinyin.isEmpty() || commitFirst()) commit(key)
+                    } else if (pinyin.length < 64) {
                         pinyin += key
                         requestCandidates()
                     }
@@ -360,23 +385,30 @@ class OfflineIme : InputMethodService() {
         val revision = ++compositionRevision
         val raw = pinyin
         resultsRevision = -1
-        engine.lookup(raw, policy.learningAllowed) { result ->
-            if (!active || revision != compositionRevision) return@lookup
-            resultsRevision = revision
-            candidates = result.orEmpty()
-            candidateLabels = candidates.map { it.text }
-            if (candidates.isEmpty()) expanded = false
-            engineError = result == null
-            engineReady = result != null
-            engineStarting = false
-            if (pendingFirst) {
-                val queued = deferredInput
-                deferredInput = ArrayDeque()
-                pendingFirst = false
-                if (commitFirst()) while (queued.isNotEmpty()) queued.removeFirst().invoke()
+        engine.lookup(raw, policy.learningAllowed) { result -> receiveCandidates(revision, result) }
+    }
+
+    private fun receiveCandidates(revision: Int, result: List<PinyinCandidate>?) {
+        if (!active || revision != compositionRevision) return
+        resultsRevision = revision
+        candidates = result.orEmpty()
+        candidateLabels = candidates.map { it.text }
+        if (candidates.isEmpty()) expanded = false
+        engineError = result == null
+        engineReady = result != null
+        engineStarting = false
+        if (pendingFirst) {
+            val queued = deferredInput
+            deferredInput = ArrayDeque()
+            pendingFirst = false
+            if (commitFirst()) {
+                while (queued.isNotEmpty()) queued.removeFirst().invoke()
+            } else {
+                deferredInput = queued
+                pendingFirst = true
             }
-            render()
         }
+        render()
     }
 
     private fun commitFirst(): Boolean {
@@ -414,7 +446,17 @@ class OfflineIme : InputMethodService() {
 
     private fun commit(text: String): Boolean {
         val connection = currentInputConnection ?: return false
-        if (!connection.commitText(text, 1)) return false
+        val committed = if (policy.rawInput) {
+            val events = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(text.toCharArray())
+            if (events == null) {
+                connection.sendKeyEvent(KeyEvent(SystemClock.uptimeMillis(), text, KeyCharacterMap.VIRTUAL_KEYBOARD, 0))
+            } else {
+                var accepted = true
+                for (event in events) accepted = connection.sendKeyEvent(event) && accepted
+                accepted
+            }
+        } else connection.commitText(text, 1)
+        if (!committed) return false
         if (selectionStart >= 0 && selectionEnd >= 0) {
             val cursor = minOf(selectionStart, selectionEnd) + text.length
             selectionStart = cursor
@@ -438,7 +480,15 @@ class OfflineIme : InputMethodService() {
     }
 
     private fun deferInput(action: () -> Unit) {
-        if (deferredInput.size < 64) deferredInput.addLast(action)
+        if (deferredInput.size >= 64) {
+            engine.cancelLookup()
+            receiveCandidates(compositionRevision, null)
+            if (pendingFirst) {
+                android.widget.Toast.makeText(this, "当前输入框暂不能接收文字，请重试", android.widget.Toast.LENGTH_SHORT).show()
+                return
+            }
+        }
+        if (pendingFirst) deferredInput.addLast(action) else action()
     }
 
     private fun toggleCandidates() {
@@ -463,6 +513,10 @@ class OfflineIme : InputMethodService() {
                 clipboardHistory.clear()
                 clipboard = panel.copy(history = emptyList())
             }
+            is ClipboardAction.Remove -> {
+                if (panel == null) return
+                clipboard = panel.copy(history = clipboardHistory.remove(action.text))
+            }
             is ClipboardAction.Paste -> {
                 if (panel == null || action.text != panel.current && action.text !in panel.history) return
                 if (pendingFirst) {
@@ -482,6 +536,11 @@ class OfflineIme : InputMethodService() {
     }
 
     private fun retryEngine() {
+        if (!engine.retry()) {
+            android.widget.Toast.makeText(this, "词库仍在处理，可继续输入字母", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        engineError = false
         if (pinyin.isEmpty()) warmUp() else requestCandidates()
     }
 

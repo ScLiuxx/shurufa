@@ -8,3 +8,6 @@ local.properties
 *.keystore
 /dist/
 *.p12
+*.apk
+*.hprof
+.externalNativeBuild/

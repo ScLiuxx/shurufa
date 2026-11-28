@@ -6,6 +6,7 @@
 
 namespace {
 std::string utf8(JNIEnv* env, jstring value) {
+    if (!value) return {};
     const char* data = env->GetStringUTFChars(value, nullptr);
     if (!data) return {};
     std::string result(data);
@@ -17,21 +18,35 @@ jstring java_string(JNIEnv* env, const std::string& text) {
     // JNI's NewStringUTF interprets modified UTF-8. Rime emits standard UTF-8.
     std::vector<jchar> chars;
     for (size_t i = 0; i < text.size();) {
-        const auto first = static_cast<unsigned char>(text[i++]);
+        const auto first = static_cast<unsigned char>(text[i]);
         unsigned codepoint = first;
-        int remaining = 0;
-        if (first >= 0xf0) {
+        size_t count = 1;
+        unsigned minimum = 0;
+        if (first >= 0xf0 && first <= 0xf4) {
             codepoint = first & 0x07;
-            remaining = 3;
-        } else if (first >= 0xe0) {
+            count = 4;
+            minimum = 0x10000;
+        } else if (first >= 0xe0 && first <= 0xef) {
             codepoint = first & 0x0f;
-            remaining = 2;
-        } else if (first >= 0xc0) {
+            count = 3;
+            minimum = 0x800;
+        } else if (first >= 0xc2 && first <= 0xdf) {
             codepoint = first & 0x1f;
-            remaining = 1;
+            count = 2;
+            minimum = 0x80;
         }
-        while (remaining-- && i < text.size()) {
-            codepoint = (codepoint << 6) | (static_cast<unsigned char>(text[i++]) & 0x3f);
+        bool valid = (count > 1 || first < 0x80) && i + count <= text.size();
+        for (size_t offset = 1; valid && offset < count; ++offset) {
+            const auto next = static_cast<unsigned char>(text[i + offset]);
+            valid = (next & 0xc0) == 0x80;
+            codepoint = (codepoint << 6) | (next & 0x3f);
+        }
+        valid = valid && codepoint >= minimum && codepoint <= 0x10ffff &&
+            !(codepoint >= 0xd800 && codepoint <= 0xdfff);
+        if (valid) i += count;
+        else {
+            codepoint = 0xfffd;
+            ++i;
         }
         if (codepoint > 0xffff) {
             codepoint -= 0x10000;
@@ -46,13 +61,22 @@ jstring java_string(JNIEnv* env, const std::string& text) {
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_scliuxx_shurufa_RimeNative_open(JNIEnv* env, jobject, jstring shared, jstring user) {
-    return offline::open(utf8(env, shared), utf8(env, user)) ? JNI_TRUE : JNI_FALSE;
+Java_com_scliuxx_shurufa_RimeNative_open(JNIEnv* env, jobject, jstring shared, jstring user) try {
+    if (!shared || !user) return JNI_FALSE;
+    const auto shared_path = utf8(env, shared);
+    if (env->ExceptionCheck()) return JNI_FALSE;
+    const auto user_path = utf8(env, user);
+    if (env->ExceptionCheck()) return JNI_FALSE;
+    return offline::open(shared_path, user_path) ? JNI_TRUE : JNI_FALSE;
+} catch (...) {
+    return JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jobjectArray JNICALL
-Java_com_scliuxx_shurufa_RimeNative_lookup(JNIEnv* env, jobject, jstring input) {
-    const auto candidates = offline::lookup(utf8(env, input));
+Java_com_scliuxx_shurufa_RimeNative_lookup(JNIEnv* env, jobject, jstring input) try {
+    const auto raw = utf8(env, input);
+    if (env->ExceptionCheck()) return nullptr;
+    const auto candidates = offline::lookup(raw);
     const auto type = env->FindClass("com/scliuxx/shurufa/PinyinCandidate");
     if (!type) return nullptr;
     const auto create = env->GetMethodID(type, "<init>", "(Ljava/lang/String;I)V");
@@ -68,6 +92,9 @@ Java_com_scliuxx_shurufa_RimeNative_lookup(JNIEnv* env, jobject, jstring input) 
         if (!item) return nullptr;
         env->SetObjectArrayElement(result, static_cast<jsize>(i), item);
         env->DeleteLocalRef(item);
+        if (env->ExceptionCheck()) return nullptr;
     }
     return result;
+} catch (...) {
+    return nullptr;
 }

@@ -3,6 +3,7 @@ package com.scliuxx.shurufa
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -20,6 +21,9 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.PopupWindow
+import android.app.AlertDialog
+import android.util.TypedValue.applyDimension
 import kotlin.math.roundToInt
 
 internal class KeyboardView(
@@ -55,6 +59,40 @@ internal class KeyboardView(
     }
     private var rowPixels = 0
     private var previous: KeyboardState? = null
+    private val candidateViews = mutableListOf<TextView>()
+    private var previewPopup: PopupWindow? = null
+    private var previewLabel: TextView? = null
+
+    fun finishGesture() { previewPopup?.dismiss() }
+
+    override fun onDetachedFromWindow() {
+        finishGesture()
+        super.onDetachedFromWindow()
+    }
+
+    private fun showPreview(anchor: View, text: String) {
+        if (preview || previous?.privateField != false || !anchor.isAttachedToWindow) return
+        val palette = KeyboardPalette.forMode(previous?.dark == true)
+        val label = previewLabel ?: label("", 28f).also { previewLabel = it }
+        label.text = text
+        label.setTextColor(palette.text)
+        label.background = GradientDrawable().apply {
+            setColor(palette.keycap)
+            cornerRadius = dp(10).toFloat()
+        }
+        val popup = previewPopup ?: PopupWindow(label, dp(48), dp(60), false).apply {
+            isTouchable = false
+            isClippingEnabled = false
+            elevation = dp(4).toFloat()
+            inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
+        }.also { previewPopup = it }
+        popup.dismiss()
+        try {
+            popup.showAsDropDown(anchor, (anchor.width - dp(48)) / 2, -anchor.height - dp(60))
+        } catch (_: android.view.WindowManager.BadTokenException) {
+            popup.dismiss()
+        }
+    }
 
     init {
         orientation = VERTICAL
@@ -68,19 +106,19 @@ internal class KeyboardView(
         composing.ellipsize = TextUtils.TruncateAt.START
         composing.setPadding(dp(8), 0, dp(7), 0)
         composing.maxWidth = dp(84)
-        candidatesBar.addView(settingsButton, LayoutParams(LayoutParams.WRAP_CONTENT, dp(29)).apply {
+        candidatesBar.addView(settingsButton, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT).apply {
             gravity = Gravity.CENTER_VERTICAL
             marginStart = dp(5)
         })
         candidatesBar.addView(composing, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         candidatesBar.addView(candidatesScroller, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         candidatesBar.addView(modeLabel, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
-        addView(candidatesBar, LayoutParams(LayoutParams.MATCH_PARENT, dp(41)))
+        addView(candidatesBar, LayoutParams(LayoutParams.MATCH_PARENT, dp(48)))
         addView(body, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         footer.addView(pickerButton, LayoutParams(dp(48), LayoutParams.MATCH_PARENT))
         footer.addView(View(context), LayoutParams(0, 1, 1f))
         footer.addView(clipboardButton, LayoutParams(dp(48), LayoutParams.MATCH_PARENT))
-        addView(footer, LayoutParams(LayoutParams.MATCH_PARENT, dp(36)))
+        addView(footer, LayoutParams(LayoutParams.MATCH_PARENT, dp(48)))
         setPadding(dp(5), dp(3), dp(5), dp(6))
     }
 
@@ -124,6 +162,7 @@ internal class KeyboardView(
             }
         }
         if (old?.dark != state.dark) {
+            candidateViews.clear()
             settingsButton.background = pressBackground(palette.utility, dp(15), edge = palette.edge)
             pickerButton.background = pressBackground(palette.hover, dp(15))
             pickerButton.invalidate()
@@ -140,7 +179,7 @@ internal class KeyboardView(
         if (state.clipboard != null) {
             candidatesBar.visibility = View.GONE
             if (geometryChanged || keyStyleChanged || old.clipboard != state.clipboard) {
-                drawClipboard(state.clipboard, palette, rowSize * 4 + if (state.allowsChinese) dp(41) else 0)
+                drawClipboard(state.clipboard, palette, rowSize * 4 + if (state.allowsChinese) dp(48) else 0)
             }
             return
         }
@@ -149,13 +188,18 @@ internal class KeyboardView(
             old.height != state.height || old.action != state.action ||
             old.expanded != state.expanded || clipboardWasOpen || old.allowsChinese != state.allowsChinese ||
             old.privateField != state.privateField || old.chineseSymbols != state.chineseSymbols ||
-            old.moreSymbols != state.moreSymbols
+            old.moreSymbols != state.moreSymbols || old.decimal != state.decimal || old.signed != state.signed ||
+            old.phone != state.phone
         if (state.expanded) {
             if (keysChanged || old?.candidates != state.candidates) drawExpanded(state, palette)
             body.alpha = if (state.candidatesPending) 0.48f else 1f
         } else if (keysChanged) {
             body.alpha = 1f
-            drawKeys(state, palette)
+            val reuse = old != null && !geometryChanged && !keyStyleChanged && !clipboardWasOpen &&
+                !old.expanded && old.mode == state.mode && old.privateField == state.privateField &&
+                old.allowsChinese == state.allowsChinese && body.childCount == 4 &&
+                state.mode in listOf(KeyboardMode.PINYIN, KeyboardMode.LATIN)
+            if (reuse) updateKeyLabels(state) else drawKeys(state, palette)
         }
     }
 
@@ -201,17 +245,29 @@ internal class KeyboardView(
                 candidatesLine.addView(retryButton, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
             }
             else -> state.candidates.take(12).forEachIndexed { i, word ->
-                candidatesLine.addView(candidate(word, palette, i == 0) { candidatePicked(word) },
+                val view = candidateViews.getOrNull(i) ?: candidate("", palette, i == 0) {}.also { item ->
+                    item.setOnClickListener { candidatePicked(item.text.toString()) }
+                    candidateViews.add(item)
+                }
+                view.text = word
+                view.setTextColor(palette.text)
+                if (i == 0 && (old?.dark != state.dark || view.background == null)) {
+                    view.background = pressBackground(palette.selected, dp(15))
+                }
+                candidatesLine.addView(view,
                     LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT).apply {
                         marginEnd = dp(5)
                     })
             }
         }
         candidatesScroller.scrollTo(0, 0)
+        if (state.candidates.isEmpty() && state.pinyin.isNotEmpty() && !state.engineError && !state.engineStarting) {
+            candidatesLine.addView(candidate("空格上屏字母", palette, false) { keyPressed("space") })
+        }
         if (state.candidates.isNotEmpty()) {
             val expand = key(if (state.expanded) "⌃" else "⌄", palette, utility = true,
                 description = if (state.expanded) "收起候选" else "展开候选", click = candidatesToggled)
-            candidatesBar.addView(expand, LayoutParams(dp(42), LayoutParams.MATCH_PARENT).apply {
+            candidatesBar.addView(expand, LayoutParams(dp(48), LayoutParams.MATCH_PARENT).apply {
                 marginStart = dp(4)
             })
         }
@@ -234,7 +290,9 @@ internal class KeyboardView(
             isFillViewport = true
             addView(list)
         }
-        body.addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, rowHeight(state) * 4))
+        body.addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, (rowHeight(state) * 4 - dp(48)).coerceAtLeast(dp(48))))
+        keys(listOf(Key("收起", "collapse", 1f, true), Key("⌫", "delete", 1f, true),
+            Key("空格", "space", 2f)), dp(48), palette)
     }
 
     private fun drawClipboard(panel: ClipboardPanel, palette: KeyboardPalette, height: Int) {
@@ -250,12 +308,18 @@ internal class KeyboardView(
             setTextColor(palette.text)
             typeface = Typeface.DEFAULT_BOLD
         }, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
-        if (panel.history.isNotEmpty()) {
+        if (panel.history.isNotEmpty() || panel.message == "本机历史暂不可用") {
             header.addView(key("清空", palette, utility = true, description = "清空本机剪贴板历史") {
-                clipboardAction(ClipboardAction.Clear)
-            }, LayoutParams(dp(56), LayoutParams.MATCH_PARENT).apply { setMargins(0, dp(4), 0, dp(4)) })
+                AlertDialog.Builder(context).setTitle("清空剪贴板历史？")
+                    .setPositiveButton("清空") { _, _ -> clipboardAction(ClipboardAction.Clear) }
+                    .setNegativeButton("取消", null).create().also {
+                        it.window?.setType(android.view.WindowManager.LayoutParams.TYPE_APPLICATION_ATTACHED_DIALOG)
+                        it.window?.attributes = it.window?.attributes?.apply { token = windowToken }
+                        it.show()
+                    }
+            }, LayoutParams(dp(56), LayoutParams.MATCH_PARENT))
         }
-        content.addView(header, LayoutParams(LayoutParams.MATCH_PARENT, dp(42)))
+        content.addView(header, LayoutParams(LayoutParams.MATCH_PARENT, dp(48)))
 
         val list = LinearLayout(context).apply { orientation = VERTICAL }
         list.addView(clipboardLabel("当前复制", palette), LayoutParams(LayoutParams.MATCH_PARENT, dp(23)))
@@ -277,7 +341,11 @@ internal class KeyboardView(
                 LayoutParams(LayoutParams.MATCH_PARENT, dp(29)))
         } else {
             for (item in panel.history) {
-                list.addView(clipboardEntry(item, palette), LayoutParams(LayoutParams.MATCH_PARENT, dp(48)).apply {
+                val line = row()
+                line.addView(clipboardEntry(item, palette), LayoutParams(0, dp(48), 1f))
+                line.addView(key("删除", palette, utility = true) { clipboardAction(ClipboardAction.Remove(item)) },
+                    LayoutParams(dp(48), dp(48)))
+                list.addView(line, LayoutParams(LayoutParams.MATCH_PARENT, dp(48)).apply {
                     bottomMargin = dp(6)
                 })
             }
@@ -326,7 +394,7 @@ internal class KeyboardView(
                 val bottom = mutableListOf(Key("123", "symbols", 1.12f, true, "数字和符号"))
                 bottom += Key(if (chinese) "，" else ",", alternate = if (chinese) "、" else ";")
                 bottom += Key(if (chinese) "空格" else "space", "space", 3.2f, description = "空格")
-                if (chinese) bottom += Key("'", "pinyin-apostrophe", description = "拼音分隔符")
+                bottom += Key("'", if (chinese) "pinyin-apostrophe" else "'", description = if (chinese) "拼音分隔符" else "撇号")
                 bottom += Key(if (chinese) "。" else ".", alternate = if (chinese) "？" else "?")
                 if (state.allowsChinese) {
                     bottom += Key(if (chinese) "中" else "EN", "lang", 1.35f, true, "切换中英文")
@@ -359,14 +427,35 @@ internal class KeyboardView(
                 listOf("123", "456", "789").forEach { digits ->
                     keys(digits.map { Key(it.toString()) }, height, palette)
                 }
-                keys(listOf(Key(if (state.privateField) "⌫" else ".", if (state.privateField) "delete" else "."),
-                    Key("0"), if (state.privateField) Key(state.action, "enter", utility = true)
-                    else Key("⌫", "delete", utility = true, description = "退格")), height, palette)
+                keys(listOf(Key("⌫", "delete", utility = true, description = "退格"),
+                    Key("0"), Key(state.action, "enter", utility = true)), height, palette)
                 if (!state.privateField) {
-                    keys(listOf(Key("-"), Key("+"), Key(state.action, "enter", utility = true)), height, palette)
+                    val extra = mutableListOf<Key>()
+                    if (state.decimal) extra += Key(".")
+                    if (state.signed) extra += listOf(Key("-"), Key("+"))
+                    if (state.phone) extra += listOf(Key("+"), Key("*"), Key("#"))
+                    if (extra.isNotEmpty()) keys(extra, height, palette)
                 }
             }
         }
+    }
+
+    private fun updateKeyLabels(state: KeyboardState) {
+        val uppercase = state.mode == KeyboardMode.PINYIN || state.shift != Shift.LOWER
+        for ((rowIndex, letters) in listOf("qwertyuiop", "asdfghjkl", "zxcvbnm").withIndex()) {
+            val row = body.getChildAt(rowIndex) as LinearLayout
+            for ((index, letter) in letters.withIndex()) {
+                (row.getChildAt(index + if (rowIndex == 2) 1 else 0) as TextView).text =
+                    if (uppercase) letter.uppercase() else letter.toString()
+            }
+        }
+        val shiftKey = (body.getChildAt(2) as LinearLayout).getChildAt(0) as TextView
+        shiftKey.text = when (state.shift) { Shift.LOWER -> "⇧"; Shift.UPPER -> "⬆"; Shift.LOCKED -> "⇪" }
+        shiftKey.contentDescription = when (state.shift) {
+            Shift.LOWER -> "切换大写"; Shift.UPPER -> "单次大写"; Shift.LOCKED -> "大写锁定"
+        }
+        val bottom = body.getChildAt(3) as LinearLayout
+        (bottom.getChildAt(bottom.childCount - 1) as TextView).apply { text = state.action; contentDescription = state.action }
     }
 
     private fun alphaRow(letters: String, alternates: String, state: KeyboardState): List<Key> =
@@ -385,11 +474,12 @@ internal class KeyboardView(
         keys.forEach { spec ->
             val item = key(spec.title, palette, spec.utility, spec.description,
                 primary = spec.input == "enter",
-                hint = spec.alternate?.takeIf { height >= dp(42) },
+                hint = spec.alternate,
                 keycap = true,
-            ) { keyPressed(spec.input) }
+            ) { if (spec.input == "collapse") candidatesToggled() else keyPressed(spec.input) }
             spec.alternate?.let { alternate ->
                 item.setOnLongClickListener {
+                    showPreview(item, alternate)
                     keyPressed(alternate)
                     true
                 }
@@ -418,10 +508,13 @@ internal class KeyboardView(
                 MotionEvent.ACTION_DOWN -> {
                     item.isPressed = true
                     item.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    val title = (item as? TextView)?.text?.toString().orEmpty()
+                    if (title.length == 1 && title[0].isLetter()) showPreview(item, title)
                     repeated = false
                     repeat?.let { item.postDelayed(it, 420) }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    finishGesture()
                     repeat?.let(item::removeCallbacks)
                     if (repeated) {
                         item.isPressed = false
@@ -490,18 +583,65 @@ internal class KeyboardView(
         }
 
     private fun label(text: String, size: Float, hint: String? = null, hintColor: Int = 0): TextView =
-        (if (hint == null) TextView(context) else object : TextView(context) {
+        (object : TextView(context) {
             private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = hintColor
-                textSize = dp(9).toFloat()
+                textSize = applyDimension(TypedValue.COMPLEX_UNIT_SP, 9f, resources.displayMetrics)
                 textAlign = Paint.Align.CENTER
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             }
 
             override fun onDraw(canvas: Canvas) {
-                super.onDraw(canvas)
+                val title = text.toString()
+                if (title in listOf("⇧", "⬆", "⇪", "⌫", "⌃", "⌄", "↵")) drawGlyph(canvas, title)
+                else super.onDraw(canvas)
                 // A centered single-line TextView scrolls its text layout into view.
-                canvas.drawText(hint, scrollX + width / 2f, (scrollY + dp(4) + dp(11)).toFloat(), hintPaint)
+                if (hint != null) canvas.drawText(hint, scrollX + width / 2f, (scrollY + dp(4) + dp(11)).toFloat(), hintPaint)
+            }
+
+            private val glyph = Path()
+            private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                strokeWidth = 1.6f
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+            }
+
+            private fun drawGlyph(canvas: Canvas, title: String) {
+                val scale = resources.displayMetrics.density
+                canvas.save()
+                canvas.translate(scrollX + width / 2f - 12f * scale, scrollY + height / 2f - 12f * scale)
+                canvas.scale(scale, scale)
+                glyphPaint.color = currentTextColor
+                glyphPaint.style = Paint.Style.STROKE
+                glyph.reset()
+                when (title) {
+                    "⇧", "⬆", "⇪" -> {
+                        glyph.moveTo(3f, 11f); glyph.lineTo(12f, 3f); glyph.lineTo(21f, 11f)
+                        glyph.lineTo(16f, 11f); glyph.lineTo(16f, 20f); glyph.lineTo(8f, 20f)
+                        glyph.lineTo(8f, 11f); glyph.close()
+                        if (title != "⇧") glyphPaint.style = Paint.Style.FILL
+                        canvas.drawPath(glyph, glyphPaint)
+                        if (title == "⇪") canvas.drawRect(8f, 22f, 16f, 23f, glyphPaint)
+                    }
+                    "⌫" -> {
+                        glyph.moveTo(3f, 12f); glyph.lineTo(9f, 5f); glyph.lineTo(22f, 5f)
+                        glyph.lineTo(22f, 19f); glyph.lineTo(9f, 19f); glyph.close()
+                        canvas.drawPath(glyph, glyphPaint)
+                        canvas.drawLine(12f, 9f, 18f, 15f, glyphPaint)
+                        canvas.drawLine(18f, 9f, 12f, 15f, glyphPaint)
+                    }
+                    "⌃", "⌄" -> {
+                        val top = if (title == "⌃") 15f else 9f
+                        glyph.moveTo(6f, top); glyph.lineTo(12f, 24f - top); glyph.lineTo(18f, top)
+                        canvas.drawPath(glyph, glyphPaint)
+                    }
+                    "↵" -> {
+                        glyph.moveTo(20f, 5f); glyph.lineTo(20f, 14f); glyph.lineTo(5f, 14f)
+                        glyph.moveTo(10f, 9f); glyph.lineTo(5f, 14f); glyph.lineTo(10f, 19f)
+                        canvas.drawPath(glyph, glyphPaint)
+                    }
+                }
+                canvas.restore()
             }
         }).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, size)

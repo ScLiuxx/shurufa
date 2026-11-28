@@ -1,11 +1,17 @@
 package com.scliuxx.shurufa
 
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,10 +22,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -31,6 +41,7 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
+import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
 
 // Preserves the rounded lenses and backing layers from the Apache-2.0 Backdrop Catalog examples.
@@ -38,10 +49,16 @@ import com.kyant.backdrop.highlight.Highlight
 @Composable
 internal fun GlassButton(text: String, backdrop: Backdrop, glass: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 1.035f else 1f,
+        spring(dampingRatio = 0.8f, stiffness = 650f), label = "glass button press")
     Box(
-        Modifier.glassSurface(backdrop, glass, colors.secondaryContainer, 26)
-            .clickable(role = Role.Button, onClick = onClick)
-            .heightIn(min = 46.dp)
+        Modifier.graphicsLayer { scaleX = scale; scaleY = scale }
+            .glassSurface(backdrop, glass, colors.secondaryContainer, 26,
+                tintAlpha = if (pressed) 0.45f else 0.30f)
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 18.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -103,21 +120,29 @@ internal fun GlassToggle(
     val colors = MaterialTheme.colorScheme
     val track = rememberLayerBackdrop()
     val thumbBackdrop = rememberCombinedBackdrop(backdrop, track)
-    val offset by animateDpAsState(if (checked) 24.dp else 2.dp, label = "learning switch")
+    val interaction = remember { MutableInteractionSource() }
+    val dragging by interaction.collectIsDraggedAsState()
+    val density = LocalDensity.current.density
+    var dragPosition by remember { mutableFloatStateOf(if (checked) 30f else 2f) }
+    val drag = rememberDraggableState { delta -> dragPosition = (dragPosition + delta / density).coerceIn(2f, 30f) }
+    val offset by animateDpAsState(if (dragging) dragPosition.dp else if (checked) 30.dp else 2.dp, label = "learning switch")
     Box(
-        Modifier.size(54.dp, 48.dp)
+        Modifier.size(64.dp, 48.dp)
             .semantics { contentDescription = label }
-            .toggleable(checked, role = Role.Switch, onValueChange = onCheckedChange),
+            .toggleable(checked, interactionSource = interaction, indication = null, role = Role.Switch, onValueChange = onCheckedChange)
+            .draggable(drag, Orientation.Horizontal, interactionSource = interaction,
+                onDragStarted = { dragPosition = if (checked) 30f else 2f },
+                onDragStopped = { onCheckedChange(dragPosition >= 16f) }),
         contentAlignment = Alignment.CenterStart,
     ) {
         Box(
             (if (glass) Modifier.layerBackdrop(track) else Modifier)
-                .size(54.dp, 28.dp)
+                .size(64.dp, 28.dp)
                 .background(if (checked) colors.primary else colors.outline.copy(alpha = 0.43f),
                     RoundedCornerShape(14.dp)),
         )
         Box(
-            Modifier.offset(x = offset).size(28.dp, 24.dp)
+            Modifier.offset(x = offset).size(32.dp, 24.dp)
                 .glassSurface(thumbBackdrop, glass, colors.surface, 14, tintAlpha = 0.48f),
         )
     }
@@ -136,8 +161,9 @@ internal fun Modifier.glassSurface(
         backdrop = backdrop,
         shape = { shape },
         effects = {
-            blur(5.dp.toPx())
-            lens(8.dp.toPx(), 16.dp.toPx())
+            vibrancy()
+            blur(3.dp.toPx())
+            lens(12.dp.toPx(), 24.dp.toPx())
         },
         highlight = { Highlight.Ambient },
         shadow = { null },

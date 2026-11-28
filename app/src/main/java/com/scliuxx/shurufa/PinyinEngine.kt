@@ -4,10 +4,12 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal data class PinyinCandidate(val text: String, val span: Int) {
     fun reading(raw: String): String = raw.take(span).trimEnd('\'')
@@ -17,7 +19,7 @@ internal object RimeNative {
     init { System.loadLibrary("shurufa_rime") }
 
     external fun open(shared: String, user: String): Boolean
-    external fun lookup(input: String): Array<PinyinCandidate>
+    external fun lookup(input: String): Array<PinyinCandidate>?
 }
 
 internal class PinyinEngine private constructor(context: Context) {
@@ -25,37 +27,85 @@ internal class PinyinEngine private constructor(context: Context) {
     private val preferences = Preferences(this.context)
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
-    private val learningRevision = AtomicInteger(preferences.store.getInt("learning_revision", 0))
+    private val learningRevision = AtomicInteger(preferences.learningRevision)
     private val lookupRevision = AtomicInteger()
-    private var ready = false
+    @Volatile private var ready = false
+    @Volatile private var failed = false
+    private val nativeBusy = AtomicBoolean()
+    private val attempt = AtomicInteger()
+    private var lookupTimeout: Runnable? = null
     private var database: SQLiteDatabase? = null
 
     fun warmUp(onResult: (Boolean) -> Unit) {
+        if (failed) { main.post { onResult(false) }; return }
+        val generation = attempt.get()
+        var completed = false
+        val timeout = Runnable {
+            if (!completed) {
+                completed = true
+                fail("startup timeout")
+                onResult(false)
+            }
+        }
+        main.postDelayed(timeout, STARTUP_TIMEOUT_MS)
         worker.execute {
+            nativeBusy.set(true)
             val available = ensureReady()
-            main.post { onResult(available) }
+            nativeBusy.set(false)
+            main.post {
+                main.removeCallbacks(timeout)
+                if (!completed) {
+                    completed = true
+                    onResult(available && generation == attempt.get() && !failed)
+                }
+            }
         }
     }
 
+    fun retry(): Boolean {
+        if (nativeBusy.get()) return false
+        attempt.incrementAndGet()
+        failed = false
+        return true
+    }
+
     fun lookup(raw: String, learningAllowed: Boolean, onResult: (List<PinyinCandidate>?) -> Unit) {
+        if (failed) { main.post { onResult(null) }; return }
         val revision = learningRevision.get()
+        cancelLookup()
         val request = lookupRevision.incrementAndGet()
+        val timeout = Runnable {
+            if (request == lookupRevision.get()) {
+                lookupRevision.incrementAndGet()
+                lookupTimeout = null
+                fail("candidate timeout")
+                onResult(null)
+            }
+        }
+        lookupTimeout = timeout
+        main.postDelayed(timeout, if (ready) QUERY_TIMEOUT_MS else STARTUP_TIMEOUT_MS)
         worker.execute {
             if (request != lookupRevision.get()) return@execute
+            nativeBusy.set(true)
             val base = if (ensureReady()) {
-                runCatching { RimeNative.lookup(raw).distinctBy { it.text } }.getOrNull()
+                runCatching { RimeNative.lookup(raw)?.distinctBy { it.text } }
+                    .onFailure { fail("candidate lookup", it) }.getOrNull()
             } else {
                 null
             }
+            nativeBusy.set(false)
+            if (base == null) fail("candidate unavailable")
             if (request != lookupRevision.get()) return@execute
             val result = if (base != null && canLearn(learningAllowed, revision)) {
-                runCatching { rank(raw, base) }.getOrDefault(base)
+                runCatching { rank(raw, base) }.onFailure { logFailure("candidate ranking", it) }.getOrDefault(base)
             } else {
                 base
             }
             if (request != lookupRevision.get()) return@execute
             main.post {
                 if (request == lookupRevision.get()) {
+                    main.removeCallbacks(timeout)
+                    lookupTimeout = null
                     onResult(if (canLearn(learningAllowed, revision)) result else base)
                 }
             }
@@ -64,6 +114,8 @@ internal class PinyinEngine private constructor(context: Context) {
 
     fun cancelLookup() {
         lookupRevision.incrementAndGet()
+        lookupTimeout?.let(main::removeCallbacks)
+        lookupTimeout = null
     }
 
     fun recordSelection(pinyin: String, word: String) {
@@ -72,16 +124,19 @@ internal class PinyinEngine private constructor(context: Context) {
         worker.execute {
             if (canLearn(true, revision)) {
                 runCatching {
-                    db().execSQL(
+                    val database = db()
+                    database.execSQL(
                         "INSERT INTO frequency(pinyin, word, uses) VALUES (?, ?, 1) " +
                             "ON CONFLICT(pinyin, word) DO UPDATE SET uses = min(uses + 1, 500)",
                         arrayOf(pinyin, word),
                     )
-                    db().execSQL(
+                    // A cheap count avoids sorting the entire table on every selection.
+                    val count = android.database.DatabaseUtils.queryNumEntries(database, "frequency")
+                    if (count > 12000) database.execSQL(
                         "DELETE FROM frequency WHERE rowid IN " +
                             "(SELECT rowid FROM frequency ORDER BY uses DESC, rowid DESC LIMIT -1 OFFSET 12000)",
                     )
-                }
+                }.onFailure { logFailure("record selection", it) }
             }
         }
     }
@@ -93,6 +148,15 @@ internal class PinyinEngine private constructor(context: Context) {
 
     fun clearLearning(onResult: (Boolean) -> Unit) {
         val revision = learningRevision.incrementAndGet()
+        var completed = false
+        val timeout = Runnable {
+            if (!completed) {
+                completed = true
+                logFailure("clear learning timeout", null)
+                onResult(false)
+            }
+        }
+        main.postDelayed(timeout, 5_000)
         worker.execute {
             val success = runCatching {
                 database?.close()
@@ -102,17 +166,22 @@ internal class PinyinEngine private constructor(context: Context) {
                 listOf("", "-journal", "-wal", "-shm").none {
                     File(file.path + it).exists()
                 }
-            }.getOrDefault(false)
-            main.post { onResult(success) }
+            }.onFailure { logFailure("clear learning", it) }.getOrDefault(false)
+            main.post {
+                main.removeCallbacks(timeout)
+                if (!completed) { completed = true; onResult(success) }
+            }
         }
-        preferences.store.edit().putInt("learning_revision", revision).apply()
+        preferences.setLearningRevision(revision)
     }
 
     private fun canLearn(field: Boolean, revision: Int): Boolean =
         field && revision == learningRevision.get() && preferences.learning
 
     private fun ensureReady(): Boolean {
+        if (failed) return false
         if (ready) return true
+        val generation = attempt.get()
         ready = runCatching {
             val root = File(context.noBackupFilesDir, "rime-v1")
             val shared = File(root, "shared")
@@ -130,8 +199,24 @@ internal class PinyinEngine private constructor(context: Context) {
             val available = RimeNative.open(shared.absolutePath, user.absolutePath)
             if (!available) user.deleteRecursively()
             available
-        }.getOrDefault(false)
+        }.onFailure { logFailure("dictionary startup", it) }.getOrDefault(false)
+        if (!ready || generation != attempt.get()) {
+            failed = true
+            ready = false
+        }
         return ready
+    }
+
+    private fun fail(stage: String, error: Throwable? = null) {
+        failed = true
+        ready = false
+        attempt.incrementAndGet()
+        logFailure(stage, error)
+    }
+
+    private fun logFailure(stage: String, error: Throwable?) {
+        // Exception messages and stack traces may include user data or filesystem paths.
+        Log.w("ShurufaEngine", "$stage (${error?.javaClass?.simpleName ?: "unavailable"})")
     }
 
     private fun copyAssets(path: String, output: File) {
@@ -174,6 +259,8 @@ internal class PinyinEngine private constructor(context: Context) {
     }
 
     companion object {
+        private const val QUERY_TIMEOUT_MS = 1_500L
+        private const val STARTUP_TIMEOUT_MS = 15_000L
         @Volatile private var instance: PinyinEngine? = null
 
         fun get(context: Context): PinyinEngine =

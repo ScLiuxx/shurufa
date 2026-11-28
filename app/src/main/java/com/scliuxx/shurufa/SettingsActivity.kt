@@ -14,6 +14,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -153,7 +156,21 @@ private fun SettingsScreen(
     var confirmation by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
     var clearMessage by remember { mutableStateOf<String?>(null) }
-    var appearanceSaved by remember { mutableStateOf(false) }
+    var licenseText by remember { mutableStateOf<String?>(null) }
+    var showLicenses by remember { mutableStateOf(false) }
+    LaunchedEffect(showLicenses) {
+        if (showLicenses && licenseText == null) licenseText = withContext(Dispatchers.IO) {
+            context.assets.list("licenses").orEmpty().sorted().joinToString("\n\n") { name ->
+                name + "\n\n" + context.assets.open("licenses/$name").bufferedReader().use { it.readText() }
+            }
+        }
+    }
+    SideEffect {
+        if (choice != settings.theme || lightHeight != settings.height(false) ||
+            darkHeight != settings.height(true) || keyboardGlass != settings.glassKeyboard) {
+            settings.saveAppearance(choice, lightHeight, darkHeight, keyboardGlass)
+        }
+    }
     // Trial text stays in memory and the editor requests no personalized learning.
     var trial by remember { mutableStateOf("") }
 
@@ -194,7 +211,7 @@ private fun SettingsScreen(
                             status.enabled -> "键盘已启用"
                             else -> "启用键盘"
                         }
-                        Section(stateTitle) {
+                        Section(stateTitle, backdrop, glass) {
                             if (status == null) {
                                 Spacer(Modifier.height(56.dp))
                             } else if (!status.selected) {
@@ -221,12 +238,11 @@ private fun SettingsScreen(
                     }
 
                     item(key = "appearance") {
-                        Section("外观") {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Section("外观", backdrop, glass) {
+                            Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 ThemeChoice.entries.forEach { entry ->
                                     FilterChip(selected = choice == entry, onClick = {
                                         choice = entry
-                                        appearanceSaved = false
                                     }, label = { Text(entry.title, maxLines = 1) })
                                 }
                             }
@@ -238,7 +254,7 @@ private fun SettingsScreen(
                                 Text("编辑方案", color = settingsTheme.onSurfaceVariant,
                                     style = MaterialTheme.typography.labelMedium)
                                 Row(
-                                    Modifier.weight(1f).glassSurface(
+                                    Modifier.weight(1f).selectableGroup().glassSurface(
                                         backdrop, glass, settingsTheme.secondaryContainer, 20, tintAlpha = 0.43f,
                                     ).padding(3.dp),
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -271,7 +287,6 @@ private fun SettingsScreen(
                                 }
                                 GlassToggle("柔雾键盘", keyboardGlass, {
                                     keyboardGlass = it
-                                    appearanceSaved = false
                                 }, backdrop, glass)
                             }
                             KeyboardPreview(editingDark, level, keyboardGlass)
@@ -279,17 +294,14 @@ private fun SettingsScreen(
                                 style = MaterialTheme.typography.labelLarge)
                             GlassHeightSlider(level, {
                                 if (editingDark) darkHeight = it else lightHeight = it
-                                appearanceSaved = false
                             }, backdrop, glass)
-                            GlassButton(if (appearanceSaved) "已保存" else "保存外观", backdrop, glass) {
-                                settings.saveAppearance(choice, lightHeight, darkHeight, keyboardGlass)
-                                appearanceSaved = true
-                            }
+                            Text("外观自动保存", style = MaterialTheme.typography.bodySmall,
+                                color = settingsTheme.onSurfaceVariant)
                         }
                     }
 
                     item(key = "privacy") {
-                        Section("隐私") {
+                        Section("隐私", backdrop, glass) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text("常用词记忆", style = MaterialTheme.typography.bodyLarge)
@@ -305,6 +317,15 @@ private fun SettingsScreen(
                                 Text("清空已学习词条")
                             }
                             clearMessage?.let { Text(it, color = settingsTheme.onSurfaceVariant) }
+                        }
+                    }
+                    item(key = "about") {
+                        Section("关于", backdrop, glass) {
+                            Text("静字输入法 ${BuildConfig.VERSION_NAME}")
+                            Text("长按字母输入小标记，长按空格切换输入法，长按退格连续删除。",
+                                style = MaterialTheme.typography.bodySmall)
+                            Text("剪贴板历史加密保存在本机，24 小时后过期。", style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { showLicenses = true }) { Text("开源许可") }
                         }
                     }
                 }
@@ -330,15 +351,19 @@ private fun SettingsScreen(
                 dismissButton = { TextButton(onClick = { confirmation = false }) { Text("取消") } },
             )
         }
+        if (showLicenses) {
+            AlertDialog(onDismissRequest = { showLicenses = false }, title = { Text("开源许可") },
+                text = { Text(licenseText ?: "正在读取…", Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    style = MaterialTheme.typography.bodySmall) },
+                confirmButton = { TextButton(onClick = { showLicenses = false }) { Text("关闭") } })
+        }
     }
 }
 
 @Composable
-private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Surface(
-        Modifier.fillMaxWidth(), RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-    ) {
+private fun Section(title: String, backdrop: com.kyant.backdrop.Backdrop, glass: Boolean,
+    content: @Composable ColumnScope.() -> Unit) {
+    Box(Modifier.fillMaxWidth().glassSurface(backdrop, glass, MaterialTheme.colorScheme.surface, 24, tintAlpha = 0.65f)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             content()
@@ -365,6 +390,7 @@ private fun KeyboardPreview(darkMode: Boolean, height: Float, glass: Boolean) {
         dark = darkMode,
         height = height,
         material = KeyboardMaterial.choose(glass, privateField = false, blurAvailable = false),
+        clipboardAllowed = true,
     )
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         AndroidView(

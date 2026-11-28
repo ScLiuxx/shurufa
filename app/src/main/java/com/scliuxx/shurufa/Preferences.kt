@@ -22,6 +22,9 @@ internal class Preferences(context: Context) {
             ?: ThemeChoice.SYSTEM
 
     val learning: Boolean get() = store.getBoolean("learning", true)
+    val learningRevision: Int get() = store.getInt(LEARNING_REVISION, 0)
+
+    fun setLearningRevision(value: Int) { store.edit().putInt(LEARNING_REVISION, value).apply() }
     val glassKeyboard: Boolean get() = store.getBoolean("glass_keyboard", true)
 
     fun height(dark: Boolean): Float =
@@ -34,6 +37,11 @@ internal class Preferences(context: Context) {
     }
 
     fun setLearning(enabled: Boolean) {
-        store.edit().putBoolean("learning", enabled).apply()
+        store.edit().putBoolean(LEARNING, enabled).apply()
+    }
+
+    companion object {
+        const val LEARNING = "learning"
+        const val LEARNING_REVISION = "learning_revision"
     }
 }

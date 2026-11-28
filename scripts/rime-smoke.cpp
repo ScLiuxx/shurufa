@@ -14,6 +14,11 @@ int main(int argc, char** argv) {
     const auto hello = offline::lookup("nihao");
     const auto sentence = offline::lookup("woaizhongguo");
     const auto simplified = offline::lookup("xuexi");
+    if (!offline::lookup(std::string(65, 'a')).empty() || !offline::lookup("Nihao").empty() ||
+        !offline::lookup("ni/hao").empty()) {
+        std::cerr << "Invalid native input was accepted\n";
+        return 1;
+    }
     const auto has = [](const auto& candidates, const std::string& text, int span) {
         return std::any_of(candidates.begin(), candidates.end(), [&](const auto& candidate) {
             return candidate.text == text && candidate.span == span;
