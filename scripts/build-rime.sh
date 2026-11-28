@@ -72,6 +72,10 @@ build_install "$src/yaml.tar.gz" "$work/yaml" -DYAML_CPP_BUILD_TESTS=OFF -DYAML_
 build_install "$src/marisa.tar.gz" "$work/marisa" -DENABLE_TOOLS=OFF -DENABLE_TESTS=OFF
 
 opencc="$src/opencc.tar.gz"
+# GCC 15 no longer supplies fixed-width integer types through unrelated headers.
+if ! grep -q '^#include <cstdint>$' "$opencc/src/SerializedValues.hpp"; then
+    sed -i '/#include "SerializableDict.hpp"/a #include <cstdint>' "$opencc/src/SerializedValues.hpp"
+fi
 # The pinned libmarisa headers require C++17. OpenCC 1.1.9 adds C++14
 # as a directory compiler flag, after CMake's configured compiler standard.
 sed -i -e 's/-std=c++14/-std=c++17/g' -e 's/CMAKE_CXX_STANDARD 14/CMAKE_CXX_STANDARD 17/g' "$opencc/CMakeLists.txt"
