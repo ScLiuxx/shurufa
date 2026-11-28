@@ -17,7 +17,8 @@ if [[ ! -f "$assets/luna_pinyin.dict.yaml" ]]; then
 fi
 
 options=(-G Ninja "-DCMAKE_MAKE_PROGRAM=$ninja" -DCMAKE_BUILD_TYPE=Release
-    -DBUILD_SHARED_LIBS=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "-DCMAKE_INSTALL_PREFIX=$prefix")
+    -DBUILD_SHARED_LIBS=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+    "-DCMAKE_CXX_FLAGS=-include cstdint" "-DCMAKE_INSTALL_PREFIX=$prefix")
 install_dependency() {
     local source=$1 build=$2
     shift 2
@@ -29,7 +30,7 @@ install_dependency "$src/leveldb.tar.gz" "$work/host-leveldb" -DLEVELDB_BUILD_TE
 install_dependency "$src/yaml.tar.gz" "$work/host-yaml" -DYAML_CPP_BUILD_TESTS=OFF -DYAML_CPP_BUILD_TOOLS=OFF
 install_dependency "$src/marisa.tar.gz" "$work/host-marisa" -DENABLE_TOOLS=OFF -DENABLE_TESTS=OFF
 "$cmake" -S "$src/opencc.tar.gz" -B "$work/host-opencc" "${options[@]}" -DENABLE_DARTS=OFF \
-    -DCMAKE_CXX_STANDARD=17 -DCMAKE_CXX_EXTENSIONS=OFF -DUSE_SYSTEM_MARISA=ON "-DLIBMARISA=$prefix/lib/libmarisa.a" "-DCMAKE_CXX_FLAGS=-I$prefix/include"
+    -DCMAKE_CXX_STANDARD=17 -DCMAKE_CXX_EXTENSIONS=OFF -DUSE_SYSTEM_MARISA=ON "-DLIBMARISA=$prefix/lib/libmarisa.a" "-DCMAKE_CXX_FLAGS=-include cstdint -I$prefix/include"
 "$cmake" --build "$work/host-opencc" --target libopencc --parallel "$jobs"
 mkdir -p "$prefix/include/opencc"
 cp "$src/opencc.tar.gz/src/"*.hpp "$src/opencc.tar.gz/src/opencc.h" "$prefix/include/opencc/"
